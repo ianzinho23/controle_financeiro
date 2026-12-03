@@ -1,24 +1,15 @@
 import './style.css';
 import type { Categoria, Despesa } from "./types";
-
-
-const CATEGORIAS: Categoria[] = [
-    "Alimentos",
-    "Transporte",
-    "Lazer",
-    "Saude",
-    "Cartao",
-    "Outros",
-];
-
-const NOMES_CATEGORIAS: Record<Categoria, string> = {
-    Alimentos: "Alimentos",
-    Transporte: "Transporte",
-    Lazer: "Lazer",
-    Saude: "Saúde",
-    Cartao: "Cartão de Crédito",
-    Outros: "Outros",
-};
+import { CATEGORIAS, NOMES_CATEGORIAS, ehCategoriaValida } from "./categorias.ts";
+import {
+    CAMINHO_LOGIN,
+    ErroApi,
+    buscarUsuarioLogado,
+    criarDespesa,
+    excluirDespesa,
+    listarDespesas,
+    removerToken,
+} from "./api.ts";
 
 let despesas: Despesa[] = [];
 
@@ -42,11 +33,8 @@ const listaDespesas = obterElemento<HTMLUListElement>("#listaDespesas");
 const mensagemListaVazia = obterElemento<HTMLParagraphElement>("#mensagemListaVazia");
 const elementoSomaTotal = obterElemento<HTMLElement>("#somaTotalDespesas");
 const listaTotaisCategoria = obterElemento<HTMLUListElement>("#totaisPorCategoria");
-
-
-function gerarIdDespesa(): string {
-    return crypto.randomUUID();
-}
+const elementoNomeUsuario = obterElemento<HTMLElement>("#nomeUsuario");
+const botaoSair = obterElemento<HTMLButtonElement>("#botaoSair");
 
 
 function formatarValorMoeda(valor: number): string {
@@ -79,33 +67,6 @@ function calcularTotaisPorCategoria(
     return totais;
 }
 
-function adicionarDespesa(
-    titulo: string,
-    valor: number,
-    categoria: Categoria
-): Despesa | null {
-    const tituloLimpo = titulo.trim();
-
-    if (tituloLimpo.length === 0) {
-        return null;
-    }
-
-    if (valor <= 0) {
-        return null;
-    }
-
-    const despesa: Despesa = {
-        id: gerarIdDespesa(),
-        titulo: tituloLimpo,
-        valor: valor,
-        categoria: categoria,
-    };
-
-    despesas = [...despesas, despesa];
-
-    return despesa;
-}
-
 function validarFormulario(
     titulo: string,
     valor: string,
@@ -125,7 +86,7 @@ function validarFormulario(
         return "Informe um valor válido para a despesa.";
     }
 
-    if (!CATEGORIAS.includes(categoria as Categoria)) {
+    if (!ehCategoriaValida(categoria)) {
         return "Selecione uma categoria.";
     }
 
@@ -153,7 +114,10 @@ function criarItemDespesa(despesa: Despesa): HTMLLIElement {
     item.className = "despesa";
     item.dataset.idDespesa = despesa.id;
 
-    const titulo = document.createElement("span");
+    const info = document.createElement("div");
+    info.className = "despesa__info";
+
+    const titulo = document.createElement("p");
     titulo.className = "despesa__titulo";
     titulo.textContent = despesa.titulo;
 
@@ -161,7 +125,12 @@ function criarItemDespesa(despesa: Despesa): HTMLLIElement {
     categoria.className = "despesa__categoria";
     categoria.textContent = NOMES_CATEGORIAS[despesa.categoria];
 
-    const valor = document.createElement("span");
+    info.append(titulo, categoria);
+
+    const acoes = document.createElement("div");
+    acoes.className = "despesa__acoes";
+
+    const valor = document.createElement("p");
     valor.className = "despesa__valor";
     valor.textContent = formatarValorMoeda(despesa.valor);
 
@@ -174,7 +143,8 @@ function criarItemDespesa(despesa: Despesa): HTMLLIElement {
         `Excluir despesa: ${despesa.titulo}`
     );
 
-    item.append(titulo, categoria, valor, botaoExcluir);
+    acoes.append(valor, botaoExcluir);
+    item.append(info, acoes);
 
     return item;
 }
@@ -204,11 +174,14 @@ function atualizarResumo(): void {
 
     for (const categoria of CATEGORIAS) {
         const itemCategoria = document.createElement("li");
+        itemCategoria.className = "resumo__item";
 
         const nomeCategoria = document.createElement("span");
+        nomeCategoria.className = "resumo__categoria";
         nomeCategoria.textContent = NOMES_CATEGORIAS[categoria];
 
         const valorCategoria = document.createElement("strong");
+        valorCategoria.className = "resumo__valor";
         valorCategoria.textContent = formatarValorMoeda(totais[categoria]);
 
         itemCategoria.append(nomeCategoria, valorCategoria);
@@ -216,7 +189,21 @@ function atualizarResumo(): void {
     }
 }
 
-function aoEnviarFormulario(evento: Event): void {
+function irParaLogin(): void {
+    removerToken();
+    window.location.replace(CAMINHO_LOGIN);
+}
+
+function tratarErroApi(erro: unknown): void {
+    if (erro instanceof ErroApi && erro.status === 401) {
+        irParaLogin();
+        return;
+    }
+
+    exibirMensagemErro(erro instanceof ErroApi ? erro.message : "Ocorreu um erro inesperado. Tente novamente.");
+}
+
+async function aoEnviarFormulario(evento: Event): Promise<void> {
     evento.preventDefault();
 
     const tituloInformado = campoTituloDespesa.value;
@@ -236,22 +223,23 @@ function aoEnviarFormulario(evento: Event): void {
 
     exibirMensagemErro(null);
 
-    adicionarDespesa(
-        tituloInformado,
-        Number(valorInformado),
-        categoriaInformada as Categoria
-    );
+    try {
+        const novaDespesa = await criarDespesa({
+            titulo: tituloInformado.trim(),
+            valor: Number(valorInformado),
+            categoria: categoriaInformada as Categoria,
+        });
 
-    limparFormulario();
-    atualizarListaDespesas();
-    atualizarResumo();
+        despesas = [...despesas, novaDespesa];
+        limparFormulario();
+        atualizarListaDespesas();
+        atualizarResumo();
+    } catch (erro) {
+        tratarErroApi(erro);
+    }
 }
 
-function excluirDespesa(idDespesa: string): void {
-    despesas = despesas.filter((despesa) => despesa.id !== idDespesa);
-}
-
-function aoClicarExcluirDespesa(evento: Event): void {
+async function aoClicarExcluirDespesa(evento: Event): Promise<void> {
     const botaoExcluir = (evento.target as HTMLElement).closest<HTMLButtonElement>(
         ".despesa__botao-excluir"
     );
@@ -267,17 +255,43 @@ function aoClicarExcluirDespesa(evento: Event): void {
         return;
     }
 
-    excluirDespesa(idDespesa);
-    atualizarListaDespesas();
-    atualizarResumo();
+    try {
+        await excluirDespesa(idDespesa);
+        despesas = despesas.filter((despesa) => despesa.id !== idDespesa);
+        atualizarListaDespesas();
+        atualizarResumo();
+    } catch (erro) {
+        tratarErroApi(erro);
+    }
+}
+
+async function carregarDados(): Promise<void> {
+    try {
+        const usuario = await buscarUsuarioLogado();
+        elementoNomeUsuario.textContent = usuario.nomeCompleto;
+
+        despesas = await listarDespesas();
+        atualizarListaDespesas();
+        atualizarResumo();
+    } catch (erro) {
+        if (erro instanceof ErroApi && erro.status === 0) {
+            exibirMensagemErro(erro.message);
+            return;
+        }
+
+        irParaLogin();
+    }
 }
 
 function iniciarPainel(): void {
     formularioNovaDespesa.addEventListener("submit", aoEnviarFormulario);
     listaDespesas.addEventListener("click", aoClicarExcluirDespesa);
+    botaoSair.addEventListener("click", irParaLogin);
 
     atualizarResumo();
     atualizarListaDespesas();
+
+    void carregarDados();
 }
 
 iniciarPainel();
